@@ -12,6 +12,7 @@ import { logError, logEvent } from '@/lib/observability'
 
 import { claimAgentRunOrEnqueue } from './claim-or-enqueue'
 import { AGENT_RUN_TTL_MS } from './constants'
+import { recordAgentRunRegistered, recordAgentRunRejectedDraining } from './run-metrics'
 import { traceAgentChatEvent } from './trace'
 
 import type { AgentRun, AgentRunTrace } from './types'
@@ -113,6 +114,7 @@ export function registerAgentRun(run: AgentRun): void {
     // keys) in createAgentRun. Release it before rejecting, otherwise an unregistered
     // run leaks its setInterval and lingering owner keys. Covers every call site.
     run.releaseOwnership()
+    recordAgentRunRejectedDraining()
     traceAgentChatEvent('error', 'agent.chat.run.register_rejected_draining', run.trace, {
       run_age_ms: Date.now() - run.createdAt,
       frame_count: run.frames.length,
@@ -123,6 +125,7 @@ export function registerAgentRun(run: AgentRun): void {
   // A new turn, not the adopted one carried on.
   if (!run.runtimeOwned) takeAdoptedTriggerTurn(run.sessionId)
   agentRuns.set(run.key, run)
+  recordAgentRunRegistered(run)
   traceAgentChatEvent('info', 'agent.chat.run.registered', run.trace, {
     run_key: run.key,
     frame_count: run.frames.length,
