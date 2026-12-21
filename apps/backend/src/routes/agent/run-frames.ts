@@ -12,6 +12,12 @@ import {
   AGENT_TURN_PAUSED_EVENT,
 } from './constants'
 import { agentStreamErrorFrame } from './errors'
+import {
+  AGENT_RUN_STALL_REASON,
+  recordAgentRunDuplicateFinish,
+  recordAgentRunFinished,
+  recordAgentRunPhase,
+} from './run-metrics'
 import { listInFlightAgentRuns, scheduleAgentRunCleanup } from './run-registry'
 import { traceAgentChatEvent, traceAgentChatRefusal } from './trace'
 
@@ -103,6 +109,7 @@ export function appendAgentRunPhase(run: AgentRun, phase: string) {
 
   run.currentPhase = phase
   run.phaseStartedAt = now
+  recordAgentRunPhase(phase, previousPhase, previousPhaseMs)
   appendAgentRunFrame(run, `data: ${JSON.stringify({ type: 'phase', phase, emittedAt: now })}\n\n`)
   traceAgentChatEvent(
     'info',
@@ -132,8 +139,28 @@ function hasTerminalFrame(run: AgentRun): boolean {
  * has only `atlas-stream-done` to detect the end — so it keeps replaying
  * heartbeats against a buffer that never closes, for the full 2h key TTL.
  */
+function classifyRunOutcome(
+  run: AgentRun,
+  terminalPauseReason: string,
+  synthesized: boolean,
+): 'completed' | 'paused' | 'aborted' | 'stalled' | 'terminal_synthesized' {
+  if (terminalPauseReason === AGENT_RUN_STALL_REASON) return 'stalled'
+  if (synthesized) return 'terminal_synthesized'
+  if (run.abortController.signal.aborted) return 'aborted'
+  for (let i = run.frames.length - 1; i >= 0; i -= 1) {
+    const frameType = agentRunFrameType(run.frames[i]!)
+
+    if (frameType === AGENT_TURN_PAUSED_EVENT) return 'paused'
+    if (frameType === AGENT_TURN_COMPLETE_EVENT) return 'completed'
+  }
+
+  return 'completed'
+}
+
 export function finishAgentRun(run: AgentRun, terminalPauseReason = 'stream-ended-without-result') {
-  if (!run.done && !hasTerminalFrame(run)) {
+  const synthesized = !run.done && !hasTerminalFrame(run)
+
+  if (synthesized) {
     traceAgentChatEvent('warn', 'agent.chat.run.terminal_frame_synthesized', run.trace, {
       pause_reason: terminalPauseReason,
       frame_count: run.frames.length,
@@ -147,6 +174,7 @@ export function finishAgentRun(run: AgentRun, terminalPauseReason = 'stream-ende
     appendAgentRunDone(run)
   }
   if (run.done) {
+    recordAgentRunDuplicateFinish()
     traceAgentChatEvent('warn', 'agent.chat.run.finish_duplicate_ignored', run.trace, {
       frame_count: run.frames.length,
       last_finish_reason: run.lastFinishReason,
@@ -156,14 +184,18 @@ export function finishAgentRun(run: AgentRun, terminalPauseReason = 'stream-ende
 
     return
   }
+  const now = Date.now()
+  const durationMs = now - run.createdAt
+
   run.done = true
-  run.lastAccessAt = Date.now()
+  run.lastAccessAt = now
+  recordAgentRunFinished(run, classifyRunOutcome(run, terminalPauseReason, synthesized), durationMs)
   run.releaseOwnership()
   expireAgentRunMirror(run.userId, run.streamId)
   traceAgentChatEvent('info', 'agent.chat.run.finished', run.trace, {
     frame_count: run.frames.length,
     last_finish_reason: run.lastFinishReason,
-    run_age_ms: Date.now() - run.createdAt,
+    run_age_ms: durationMs,
     subscriber_count: run.subscribers.size,
   })
   for (const subscriber of run.subscribers) subscriber.poke()
