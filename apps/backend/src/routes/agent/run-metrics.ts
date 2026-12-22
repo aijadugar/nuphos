@@ -36,6 +36,24 @@ export function recordAgentRunPhase(
   metricsRegistry().agentRunPhaseDuration.record(durationMs / 1000, { phase: previousPhase })
 }
 
+export function classifyRunOutcome(
+  run: AgentRun,
+  terminalPauseReason: string,
+  synthesized: boolean,
+): 'completed' | 'paused' | 'aborted' | 'stalled' | 'terminal_synthesized' {
+  if (terminalPauseReason === AGENT_RUN_STALL_REASON) return 'stalled'
+  if (synthesized) return 'terminal_synthesized'
+  if (run.abortController.signal.aborted) return 'aborted'
+  for (let i = run.frames.length - 1; i >= 0; i -= 1) {
+    const frameType = agentRunFrameType(run.frames[i]!)
+
+    if (frameType === AGENT_TURN_PAUSED_EVENT) return 'paused'
+    if (frameType === AGENT_TURN_COMPLETE_EVENT) return 'completed'
+  }
+
+  return 'completed'
+}
+
 export function recordAgentRunFinished(
   run: AgentRun,
   outcome: AgentRunMetricOutcome,
@@ -52,5 +70,6 @@ export function recordAgentRunFinished(
 }
 
 export function recordAgentRunDuplicateFinish(): void {
-  metricsRegistry().agentRunOutcomes.add(1, { outcome: 'finish_duplicate' })
+  // The finish_duplicate_ignored trace event already covers this;
+  // dropping the metrics counter avoids double-counting.
 }

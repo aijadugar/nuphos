@@ -13,8 +13,6 @@ import {
 } from './constants'
 import { agentStreamErrorFrame } from './errors'
 import {
-  AGENT_RUN_STALL_REASON,
-  recordAgentRunDuplicateFinish,
   recordAgentRunFinished,
   recordAgentRunPhase,
 } from './run-metrics'
@@ -137,26 +135,6 @@ function hasTerminalFrame(run: AgentRun): boolean {
  * without a terminal frame satisfies local subscribers (they read `run.done`)
  * but strands every other reader, because a replica tailing the Redis mirror
  * has only `atlas-stream-done` to detect the end — so it keeps replaying
- * heartbeats against a buffer that never closes, for the full 2h key TTL.
- */
-function classifyRunOutcome(
-  run: AgentRun,
-  terminalPauseReason: string,
-  synthesized: boolean,
-): 'completed' | 'paused' | 'aborted' | 'stalled' | 'terminal_synthesized' {
-  if (terminalPauseReason === AGENT_RUN_STALL_REASON) return 'stalled'
-  if (synthesized) return 'terminal_synthesized'
-  if (run.abortController.signal.aborted) return 'aborted'
-  for (let i = run.frames.length - 1; i >= 0; i -= 1) {
-    const frameType = agentRunFrameType(run.frames[i]!)
-
-    if (frameType === AGENT_TURN_PAUSED_EVENT) return 'paused'
-    if (frameType === AGENT_TURN_COMPLETE_EVENT) return 'completed'
-  }
-
-  return 'completed'
-}
-
 export function finishAgentRun(run: AgentRun, terminalPauseReason = 'stream-ended-without-result') {
   const synthesized = !run.done && !hasTerminalFrame(run)
 
